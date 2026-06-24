@@ -9,6 +9,7 @@
 2. 数据安全：目前已经接入了公司内部部署的deepseek版本，确保代码 CR 过程仅在内网环境下完成。
 3. 无调用次数限制：使用公司部署的本地化deepseek版本，没有其他成本。
 4. 评论到变更行：CR 助手将结果评论到变更代码行上。
+5. **Auto-Fix 自动修复**：CR 完成后自动生成修复分支 `cr-autofix/mr-{iid}`，提交 AI 建议的代码修复，并自动创建 Fix MR 供人工审查。
 ## Usage
 ### 运行服务
 
@@ -23,11 +24,30 @@ Webhook URL示例:`http://xxx:4000/code-review?access_token=<access_token>`
 
 ## Configuration
 
-1. `BASE_URL` AI模型host，默认`https://api.openai.com`,可替换通义或其他模型链接
-2. `API_KEY`  [required] 模型api的key
-3. `DEFAULT_MODEL` 默认`gpt3.5-turbo`,可替换通义或其他模型
-4. `GITLAB_URL` 你的gitlab仓库的host
-5. `TARGET_CR_FILE` 正则匹配需要`code review`的文件，默认检查.js/.jsx/.ts/.tsx结尾的文件
+`assets/config.json` 示例结构：
+
+```json
+{
+  "gitlab": {
+    "host": "https://your-gitlab.com"
+  },
+  "api_config_openai": {
+    "host": "https://hcpin.bmetech.com",
+    "api_key": "sk-xxxxxxx",
+    "model": "deepseek-v4"
+  },
+  "feishu": {
+    "host": "https://open.feishu.cn",
+    "app_id": "xxx",
+    "app_secret": "xxx"
+  },
+  "user_list": [
+    { "name": "GitLab用户名", "user_id": "飞书user_id" }
+  ]
+}
+```
+
+> `api_config_openai.host` 填写 Base URL 去掉末尾的 `/v1`，路径 `/v1/chat/completions` 由代码自动拼接。
 
 
 ## 实践步骤

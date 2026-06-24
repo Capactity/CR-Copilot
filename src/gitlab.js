@@ -5,6 +5,7 @@ import logger from './logger.js';
 
 
 const formatByCamelCase = (obj) => {
+  if (!obj || typeof obj !== "object") return {};
   const target = Object.keys(obj).reduce((result, key) => {
     const newkey = camelCase(key);
     return { ...result, [newkey]: obj[key] };
@@ -158,7 +159,9 @@ export default class Gitlab {
         return {
           state,
           changes: codeChanges,
-          ref: formatByCamelCase(diffRef),
+          ref: diffRef ? formatByCamelCase(diffRef) : {},
+          sourceBranch: res.data.source_branch,
+          targetBranch: res.data.target_branch,
         };
       })
       .catch((error) => {
@@ -201,6 +204,59 @@ export default class Gitlab {
       target: lines[targetLine - 1] || "",
       after: lines.slice(targetLine, end).join("\n"),
     };
+  }
+
+  async branchExists(branchName) {
+    try {
+      await this.request.get(
+        `/api/v4/projects/${this.projectId}/repository/branches/${encodeURIComponent(branchName)}`
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async createBranch(branchName, ref) {
+    return this.request.post(
+      `/api/v4/projects/${this.projectId}/repository/branches`,
+      { branch: branchName, ref }
+    );
+  }
+
+  async updateFile(filePath, content, branch, commitMessage) {
+    const encodedPath = encodeURIComponent(filePath);
+    const payload = { branch, content, commit_message: commitMessage, encoding: "text" };
+    return this.request
+      .put(`/api/v4/projects/${this.projectId}/repository/files/${encodedPath}`, payload)
+      .catch((err) => {
+        if (err.response?.status === 404) {
+          return this.request.post(
+            `/api/v4/projects/${this.projectId}/repository/files/${encodedPath}`,
+            payload
+          );
+        }
+        throw err;
+      });
+  }
+
+  async createMergeRequest(sourceBranch, targetBranch, title, description) {
+    return this.request.post(`/api/v4/projects/${this.projectId}/merge_requests`, {
+      source_branch: sourceBranch,
+      target_branch: targetBranch,
+      title,
+      description,
+      remove_source_branch: true,
+    });
+  }
+
+  async postMRNote(body) {
+    return this.request
+      .post(
+        `/api/v4/projects/${this.projectId}/merge_requests/${this.mrIId}/notes`,
+        { body }
+      )
+      .catch((error) => logger.error(`postMRNote failed: ${error.message}`));
   }
 
   postComment({ newPath, newLine, oldPath, oldLine, body, ref }) {

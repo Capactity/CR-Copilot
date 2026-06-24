@@ -20,18 +20,15 @@
     "app_secret": "xxxx",
     "host": "https://open.feishu.cn"
   },
+  "api_config_openai": {
+    "host": "https://hcpin.bmetech.com",
+    "api_key": "sk-service-5e507bb55ef737210c12ba6ae78b89249aee7183",
+    "model": "deepseek-v4"
+  },
   "user_list": [
     {
       "name": "蔡伟",
       "user_id": "a5a3698d"
-    },
-    {
-      "name": "李秋雨",
-      "user_id": "ac5b67ed"
-    },
-    {
-      "name": "刘照辉",
-      "user_id": "effeb85b"
     },
     {
       "name": "易聪",
@@ -40,10 +37,6 @@
     {
       "name": "刘阳洋",
       "user_id": "42899g93"
-    },
-    {
-      "name": "李瑞",
-      "user_id": "c739cdbg"
     },
     {
       "name": "田争光",
