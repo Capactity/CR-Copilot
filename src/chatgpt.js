@@ -57,19 +57,13 @@ export default class ChatGPT {
       });
   };
 
-// curl http://192.168.1.210:11434/v1/chat/completions \
-// -H "Content-Type: application/json" \
-// -H "Authorization: Bearer sk-BM3Ezl79rnE88jQw8tSbJGTElj8Dcom4GF6ihGMy8sHw6mRY" \
-// -d '{
-//   "model": "deepseek-r1",
-//   "messages": [
-//         {
-//             "role": "user",
-//             "content": "为什么草是绿的？"
-//         }
-//     ],
-//   "stream": false
-// }'
+//   curl http://192.168.1.210:11434/api/generate \
+//  -H "Content-Type: application/json" \
+//  -d '{
+//    "model": "deepseek-r1:32b",
+//    "prompt": "为什么草是绿的？",
+//    "stream": false
+//  }'
 
 
   codeReview = async (patch) => {

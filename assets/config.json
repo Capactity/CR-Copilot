@@ -21,5 +21,37 @@
     "host": "https://open.feishu.cn"
   },
   "user_list": [
+    {
+      "name": "蔡伟",
+      "user_id": "a5a3698d"
+    },
+    {
+      "name": "李秋雨",
+      "user_id": "ac5b67ed"
+    },
+    {
+      "name": "刘照辉",
+      "user_id": "effeb85b"
+    },
+    {
+      "name": "易聪",
+      "user_id": "7bag19f2"
+    },
+    {
+      "name": "刘阳洋",
+      "user_id": "42899g93"
+    },
+    {
+      "name": "李瑞",
+      "user_id": "c739cdbg"
+    },
+    {
+      "name": "田争光",
+      "user_id": "geacgb3f"
+    },
+    {
+      "name": "葛赟",
+      "user_id": "8d6b585d"
+    }
   ]
 } 

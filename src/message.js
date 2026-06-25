@@ -55,14 +55,9 @@ export const getToken = async () => {
         text,
       },
     });
-
-    console.log('✅ 消息发送成功:', res?.data);
     return res.data;
   } catch (err) {
-    console.error('❌ sendMessage 错误:', err.message);
     if (err.response) {
-      console.error('状态码:', err.response.status);
-      console.error('响应内容:', err.response.data);
     }
     logger.error('发送消息失败:', err.message);
     throw err;
