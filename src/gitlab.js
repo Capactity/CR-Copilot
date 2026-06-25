@@ -2,6 +2,7 @@ import createRequest from "./request.js";
 import { config } from "./utils.js";
 import camelCase from "camelcase";
 import logger from './logger.js';
+import { formatErrorDetail } from "./errorUtils.js";
 
 
 const formatByCamelCase = (obj) => {
@@ -165,7 +166,7 @@ export default class Gitlab {
         };
       })
       .catch((error) => {
-        logger.error(error);
+        logger.error(`getChanges failed: ${formatErrorDetail(error)}`);
         return {
           state: "",
           changes: [],
@@ -185,7 +186,7 @@ export default class Gitlab {
       );
       return res.data;
     } catch (err) {
-      logger.error(`Failed to fetch file content: ${newPath}`, err);
+      logger.error(`getFileContent failed path=${newPath} ref=${ref}: ${formatErrorDetail(err)}`);
       return "";
     }
   }
@@ -206,15 +207,23 @@ export default class Gitlab {
     };
   }
 
-  async branchExists(branchName) {
+  async getBranch(branchName) {
     try {
-      await this.request.get(
+      const res = await this.request.get(
         `/api/v4/projects/${this.projectId}/repository/branches/${encodeURIComponent(branchName)}`
       );
-      return true;
-    } catch {
-      return false;
+      return res.data;
+    } catch (err) {
+      if (err.response?.status === 404) {
+        return null;
+      }
+      logger.error(`getBranch failed branch=${branchName}: ${formatErrorDetail(err)}`);
+      throw err;
     }
+  }
+
+  async branchExists(branchName) {
+    return Boolean(await this.getBranch(branchName));
   }
 
   async createBranch(branchName, ref) {
@@ -224,9 +233,15 @@ export default class Gitlab {
     );
   }
 
+  async deleteBranch(branchName) {
+    return this.request.delete(
+      `/api/v4/projects/${this.projectId}/repository/branches/${encodeURIComponent(branchName)}`
+    );
+  }
+
   async updateFile(filePath, content, branch, commitMessage) {
     const encodedPath = encodeURIComponent(filePath);
-    const payload = { branch, content, commit_message: commitMessage, encoding: "text" };
+    const payload = { branch, content, commit_message: commitMessage };
     return this.request
       .put(`/api/v4/projects/${this.projectId}/repository/files/${encodedPath}`, payload)
       .catch((err) => {
@@ -256,7 +271,7 @@ export default class Gitlab {
         `/api/v4/projects/${this.projectId}/merge_requests/${this.mrIId}/notes`,
         { body }
       )
-      .catch((error) => logger.error(`postMRNote failed: ${error.message}`));
+      .catch((error) => logger.error(`postMRNote failed: ${formatErrorDetail(error)}`));
   }
 
   postComment({ newPath, newLine, oldPath, oldLine, body, ref }) {
@@ -279,7 +294,7 @@ export default class Gitlab {
         }
       )
       .catch((error) => {
-        logger.error(error);
+        logger.error(`postComment failed: ${formatErrorDetail(error)}`);
       });
   }
 

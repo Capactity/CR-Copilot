@@ -12,7 +12,10 @@ module.exports = {
   externals: {
     mysql: "commonjs",
   },
-  mode: process.env.NODE_ENV === "production" ? "production" : "development",
+  mode: "none",
+  optimization: {
+    minimize: false,
+  },
   plugins: [
     new CopyWebpackPlugin({
       patterns: [

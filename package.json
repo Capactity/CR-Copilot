@@ -4,7 +4,7 @@
   "main": "index.js",
   "type": "module",
   "scripts": {
-    "start": "NODE_ENV=development nodemon --ignore assets src/index.js",
+    "start": "NODE_ENV=development nodemon --watch src src/index.js",
     "build": "NODE_ENV=production npx webpack --config webpack.config.cjs"
   },
   "keywords": [],

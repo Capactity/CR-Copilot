@@ -5,11 +5,32 @@ import Gitlab from "./gitlab.js";
 import * as dotenv from "dotenv";
 import { addTask, updateTask, deleteTask, getTasks } from "./taskManage.js";
 import logger from './logger.js';
+import { formatErrorDetail } from "./errorUtils.js";
 import { sendMessage } from "./message.js";
 
 const app = express();
 
 // let stopLoop = false;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const isAutoFixBranch = (branchName = "") => branchName.startsWith("cr-autofix/");
+
+async function retryWithLog(task, { attempts, delayMs, shouldRetry, onRetry }) {
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await task(attempt);
+    } catch (err) {
+      lastError = err;
+      if (attempt >= attempts || !shouldRetry(err)) {
+        throw err;
+      }
+      await onRetry(err, attempt);
+      await sleep(delayMs * attempt);
+    }
+  }
+  throw lastError;
+}
 
 dotenv.config();
 app.use(cors());
@@ -68,7 +89,7 @@ app.post("/code-review", async (req, res) => {
         }
         if(i === changes.length) {
           const message = '本次变更涉及的所有代码审查已完成，供参考，谢谢！';
-          await sendMessage(body.user.name, `项目${body.project.name}的MR#${body.object_attributes.iid}已完成代码审查，请前往仓库查看。`);
+          await sendMessage(body.user.name, `项目${body.project.name}的MR#${body.object_attributes.iid}已完成代码审查，请前往仓库查看。`).catch(e => logger.warn(`飞书通知跳过: ${e.message}`));
           await gitlab.codeReview({ message, ref, change: changes[i - 1] });
           // stopLoop = true;
         } else {
@@ -100,8 +121,8 @@ app.listen(4000, '0.0.0.0',() => {
 
 /**
  * Auto-Fix 阶段：
- * 1. 创建修复分支 cr-autofix/mr-{iid}
- * 2. 逐文件让 AI 生成修复后完整内容并提交
+ * 1. 逐文件让 AI 生成修复后完整内容
+ * 2. 存在真实内容变更时创建修复分支 cr-autofix/mr-{iid} 并提交
  * 3. 创建 Fix MR 并在原 MR 上留言
  */
 async function runAutoFix({ gitlab, chatgpt, changes, ref, sourceBranch, targetBranch, body }) {
@@ -110,57 +131,150 @@ async function runAutoFix({ gitlab, chatgpt, changes, ref, sourceBranch, targetB
   const userName = body.user.name;
   const fixBranchName = `cr-autofix/mr-${mrIId}`;
   const FILE_SIZE_LIMIT = 50000; // 50KB，超出则跳过
+  const AUTO_FIX_RETRY_ATTEMPTS = 3;
+  const AUTO_FIX_RETRY_DELAY_MS = 2000;
+  const fixBaseRef = ref?.headSha || sourceBranch;
+  const expectedBranchSha = ref?.headSha;
+  const logAutoFix = (level, message) => {
+    const log = logger[level] || logger.info;
+    log.call(
+      logger,
+      `[AutoFix] project=${projectName} mr=${mrIId} branch=${fixBranchName} ${message}`
+    );
+  };
 
   try {
-    const alreadyExists = await gitlab.branchExists(fixBranchName);
-    if (alreadyExists) {
-      logger.warn(`⚠️  修复分支已存在: ${fixBranchName}，跳过 auto-fix`);
+    logAutoFix(
+      "info",
+      `start sourceBranch=${sourceBranch || "-"} targetBranch=${targetBranch || "-"} baseRef=${fixBaseRef || "-"} changes=${changes.length}`
+    );
+
+    if (!fixBaseRef) {
+      logAutoFix("warn", `skip reason=empty_base_ref`);
       return;
     }
 
-    if (!sourceBranch) {
-      logger.warn(`⚠️  sourceBranch 为空，跳过 auto-fix`);
+    if (isAutoFixBranch(sourceBranch)) {
+      logAutoFix("info", `skip reason=source_branch_is_autofix sourceBranch=${sourceBranch}`);
       return;
     }
 
-    await gitlab.createBranch(fixBranchName, sourceBranch);
-    logger.info(`✅ 创建修复分支: ${fixBranchName}`);
-
-    const fixResults = [];
+    const fixCandidates = [];
     for (const change of changes) {
       try {
-        const fileContent = await gitlab.getFileContent(change.newPath, ref.headSha);
+        const fileContent = await gitlab.getFileContent(change.newPath, fixBaseRef);
         if (!fileContent) {
-          logger.warn(`跳过 ${change.newPath}：文件内容为空`);
+          logAutoFix("warn", `skip_file path=${change.newPath} reason=empty_content`);
           continue;
         }
         if (fileContent.length > FILE_SIZE_LIMIT) {
-          logger.warn(`跳过 ${change.newPath}：文件超出 ${FILE_SIZE_LIMIT} 字节限制`);
+          logAutoFix(
+            "warn",
+            `skip_file path=${change.newPath} reason=size_limit size=${fileContent.length} limit=${FILE_SIZE_LIMIT}`
+          );
           continue;
         }
 
-        logger.info(`🔧 正在修复: ${change.newPath}`);
-        const fixResult = await chatgpt.codeAutoFix(change.newPath, fileContent, change.diff);
+        logAutoFix("info", `ai_fix_start path=${change.newPath} size=${fileContent.length} attempts=${AUTO_FIX_RETRY_ATTEMPTS}`);
+        const fixResult = await retryWithLog(
+          (attempt) => {
+            logAutoFix("info", `ai_fix_attempt path=${change.newPath} attempt=${attempt}`);
+            return chatgpt.codeAutoFix(change.newPath, fileContent, change.diff);
+          },
+          {
+            attempts: AUTO_FIX_RETRY_ATTEMPTS,
+            delayMs: AUTO_FIX_RETRY_DELAY_MS,
+            shouldRetry: (err) => {
+              const status = err.response?.status;
+              return !status || status === 408 || status === 429 || status >= 500;
+            },
+            onRetry: async (err, attempt) => {
+              logAutoFix(
+                "warn",
+                `ai_fix_retry path=${change.newPath} attempt=${attempt} nextAttempt=${attempt + 1} ${formatErrorDetail(err)}`
+              );
+            },
+          }
+        );
+        const fixedContent = typeof fixResult?.fixed_content === "string" ? fixResult.fixed_content : "";
+        logAutoFix(
+          "info",
+          `ai_fix_result path=${change.newPath} hasFix=${fixResult?.has_fix === true} fixedLength=${fixedContent.length} summary=${fixResult?.summary || "-"}`
+        );
 
-        if (fixResult.has_fix && fixResult.fixed_content) {
-          await gitlab.updateFile(
-            change.newPath,
-            fixResult.fixed_content,
-            fixBranchName,
-            `[CR-Copilot] fix: ${fixResult.summary || change.newPath}`
+        if (fixResult?.has_fix === true && fixedContent) {
+          if (fixedContent === fileContent) {
+            logAutoFix("info", `skip_file path=${change.newPath} reason=same_content`);
+            continue;
+          }
+          fixCandidates.push({
+            path: change.newPath,
+            content: fixedContent,
+            summary: fixResult.summary || "",
+          });
+          logAutoFix(
+            "info",
+            `candidate_added path=${change.newPath} originalLength=${fileContent.length} fixedLength=${fixedContent.length}`
           );
-          fixResults.push({ path: change.newPath, summary: fixResult.summary || "" });
-          logger.info(`✅ 修复并提交: ${change.newPath}`);
         } else {
-          logger.info(`ℹ️  ${change.newPath} 无需修复: ${fixResult.summary}`);
+          logAutoFix("info", `skip_file path=${change.newPath} reason=no_fix summary=${fixResult?.summary || "-"}`);
         }
       } catch (fileErr) {
-        logger.error(`文件 ${change.newPath} 修复失败: ${fileErr.message}`);
+        logAutoFix("error", `ai_fix_failed path=${change.newPath} ${formatErrorDetail(fileErr)}`);
       }
     }
 
+    logAutoFix("info", `candidate_summary count=${fixCandidates.length}`);
+
+    if (fixCandidates.length === 0) {
+      logAutoFix("info", `finish result=no_candidates action=no_branch_created`);
+      await gitlab.postMRNote(
+        `🤖 **CR-Copilot 自动修复**\n\nCR 完成，代码无明显可自动修复的问题，无需生成修复分支。`
+      );
+      return;
+    }
+
+    let createdBranch = false;
+    const existingBranch = await gitlab.getBranch(fixBranchName);
+    if (existingBranch) {
+      const branchSha = existingBranch.commit?.id;
+      logAutoFix("info", `branch_exists branchSha=${branchSha || "-"} expectedSha=${expectedBranchSha || "-"}`);
+      if (expectedBranchSha && branchSha && branchSha !== expectedBranchSha) {
+        logAutoFix("warn", `skip reason=branch_base_mismatch branchSha=${branchSha} expectedSha=${expectedBranchSha}`);
+        await gitlab.postMRNote(
+          `🤖 **CR-Copilot 自动修复**\n\n已生成自动修复候选，但修复分支 \`${fixBranchName}\` 已存在且不是当前 MR HEAD，为避免覆盖已有内容，本次未提交。`
+        );
+        return;
+      }
+      logAutoFix("warn", `branch_reuse reason=base_matched_or_unverified`);
+    } else {
+      await gitlab.createBranch(fixBranchName, fixBaseRef);
+      createdBranch = true;
+      logAutoFix("info", `branch_created baseRef=${fixBaseRef}`);
+    }
+
+    const fixResults = [];
+    for (const fixCandidate of fixCandidates) {
+      try {
+        logAutoFix("info", `commit_start path=${fixCandidate.path} contentLength=${fixCandidate.content.length}`);
+        await gitlab.updateFile(
+          fixCandidate.path,
+          fixCandidate.content,
+          fixBranchName,
+          `[CR-Copilot] fix: ${fixCandidate.summary || fixCandidate.path}`
+        );
+        fixResults.push({ path: fixCandidate.path, summary: fixCandidate.summary });
+        logAutoFix("info", `commit_success path=${fixCandidate.path}`);
+      } catch (fileErr) {
+        logAutoFix("error", `commit_failed path=${fixCandidate.path} ${formatErrorDetail(fileErr)}`);
+      }
+    }
+
+    logAutoFix("info", `commit_summary success=${fixResults.length} candidates=${fixCandidates.length}`);
+
     if (fixResults.length > 0) {
       const fixDetail = fixResults.map((r) => `- \`${r.path}\`: ${r.summary}`).join("\n");
+      logAutoFix("info", `fix_mr_create_start source=${fixBranchName} target=${targetBranch || "-"}`);
       const fixMR = await gitlab
         .createMergeRequest(
           fixBranchName,
@@ -169,9 +283,10 @@ async function runAutoFix({ gitlab, chatgpt, changes, ref, sourceBranch, targetB
           `此 MR 由 CR-Copilot 基于 MR#${mrIId} 的 CR 结果自动生成。\n\n共修复 ${fixResults.length} 个文件：\n${fixDetail}\n\n> ⚠️ 请人工审查后决定是否合并。`
         )
         .catch((e) => {
-          logger.error(`创建 Fix MR 失败: ${e.message}`);
+          logAutoFix("error", `fix_mr_create_failed ${formatErrorDetail(e)}`);
           return null;
         });
+      logAutoFix("info", `fix_mr_create_result url=${fixMR?.data?.web_url || "-"} fallbackBranch=${fixBranchName}`);
 
       const mrLink = fixMR?.data?.web_url || `分支 \`${fixBranchName}\``;
       await gitlab.postMRNote(
@@ -180,15 +295,22 @@ async function runAutoFix({ gitlab, chatgpt, changes, ref, sourceBranch, targetB
       await sendMessage(
         userName,
         `[CR-Copilot] 项目 ${projectName} MR#${mrIId} 自动修复完成，共修复 ${fixResults.length} 个文件，请查看：${fixMR?.data?.web_url || fixBranchName}`
-      );
+      ).catch(e => logAutoFix("warn", `message_notify_failed ${formatErrorDetail(e)}`));
+      logAutoFix("info", `finish result=success fixedFiles=${fixResults.length}`);
     } else {
-      logger.info(`ℹ️  MR#${mrIId} 无可自动修复的文件`);
+      if (createdBranch) {
+        await gitlab.deleteBranch(fixBranchName).catch((e) => {
+          logAutoFix("warn", `empty_branch_cleanup_failed ${formatErrorDetail(e)}`);
+        });
+        logAutoFix("info", `empty_branch_cleanup_done`);
+      }
+      logAutoFix("warn", `finish result=no_commit_success candidates=${fixCandidates.length}`);
       await gitlab.postMRNote(
-        `🤖 **CR-Copilot 自动修复**\n\nCR 完成，代码无明显可自动修复的问题，无需生成修复分支。`
+        `🤖 **CR-Copilot 自动修复**\n\n已生成自动修复候选，但提交到修复分支失败，未创建 Fix MR。请查看服务日志。`
       );
     }
   } catch (fixError) {
-    logger.error(`Auto-Fix 阶段异常: ${fixError.message}`);
+    logAutoFix("error", `finish result=exception ${formatErrorDetail(fixError)}`);
     await gitlab
       .postMRNote(`🤖 **CR-Copilot 自动修复**\n\n自动修复过程遇到异常，请查看服务日志。`)
       .catch(() => {});
